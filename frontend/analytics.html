@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>SCDF • Advanced Analytics</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;900&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', sans-serif; background: #0f172a; color: white; }
+    .card { background: rgba(30, 41, 59, 0.8); backdrop-filter: blur(12px); border-radius: 20px; border: 1px solid rgba(220,38,38,0.3); }
+  </style>
+</head>
+<body class="min-h-screen bg-gradient-to-br from-black via-gray-900 to-red-950">
+
+  <div class="p-6 max-w-7xl mx-auto">
+    <h1 class="text-4xl font-black text-center text-red-500 mb-8 tracking-tight">
+      SCDF • ADVANCED ANALYTICS COMMAND CENTER
+    </h1>
+
+    <!-- Summary Cards -->
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+      <div class="card p-6 text-center">
+        <div class="text-5xl font-black" id="totalIncidents">0</div>
+        <div class="text-gray-400 mt-2">Total Incidents</div>
+      </div>
+      <div class="card p-6 text-center">
+        <div class="text-5xl font-black text-yellow-400" id="hotZones">0</div>
+        <div class="text-gray-400 mt-2">Active Hot Zones</div>
+      </div>
+      <div class="card p-6 text-center">
+        <div class="text-5xl font-black text-green-400" id="dispatched">0</div>
+        <div class="text-gray-400 mt-2">Units Dispatched</div>
+      </div>
+      <div class="card p-6 text-center">
+        <div class="text-5xl font-black text-blue-400" id="avgResponse">—</div>
+        <div class="text-gray-400 mt-2">Avg Response Time</div>
+      </div>
+    </div>
+
+    <!-- Charts Row -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
+      <!-- Type Distribution -->
+      <div class="card p-8">
+        <h2 class="text-2xl font-bold mb-6 text-center">Incident Types (Last 24h)</h2>
+        <canvas id="typeChart"></canvas>
+      </div>
+
+      <!-- Hourly Trend -->
+      <div class="card p-8">
+        <h2 class="text-2xl font-bold mb-6 text-center">Incidents Per Hour</h2>
+        <canvas id="hourlyChart"></canvas>
+      </div>
+    </div>
+
+    <!-- Threat Level Heatmap -->
+    <div class="card p-8">
+      <h2 class="text-2xl font-bold mb-6 text-center">Real-Time Threat Heatmap</h2>
+      <div id="heatmap" class="h-96 rounded-xl overflow-hidden border-4 border-red-800"></div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+  <script>
+    let typeChart, hourlyChart;
+
+    // Initialize charts
+    const typeCtx = document.getElementById('typeChart').getContext('2d');
+    typeChart = new Chart(typeCtx, {
+      type: 'doughnut',
+      data: { labels: [], datasets: [{ data: [], backgroundColor: ['#ef4444','#f97316','#eab308','#22c55e','#3b82f6','#a855f7'] }] },
+      options: { responsive: true, plugins: { legend: { position: 'bottom' } } }
+    });
+
+    const hourlyCtx = document.getElementById('hourlyChart').getContext('2d');
+    hourlyChart = new Chart(hourlyCtx, {
+      type: 'line',
+      data: { labels: Array(24).fill().map((_,i)=>`${i}:00`), datasets: [{ label: 'Incidents', data: [], borderColor: '#ef4444', tension: 0.4, fill: true }] },
+      options: { responsive: true, scales: { y: { beginAtZero: true } } }
+    });
+
+    // Map
+    const map = L.map('heatmap').setView([1.3521, 103.8198], 11);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png').addTo(map);
+    const layer = L.layerGroup().addTo(map);
+
+    async function updateAnalytics() {
+      try {
+        const [heatmapRes, incidentsRes] = await Promise.all([
+          axios.get('http://127.0.0.1:8000/api/v1/analytics/heatmap'),
+          axios.get('http://127.0.0.1:8000/api/v1/incidents')
+        ]);
+
+        const heatmap = heatmapRes.data;
+        const incidents = incidentsRes.data.items;
+
+        // Update summary
+        document.getElementById('totalIncidents').textContent = incidents.length;
+        document.getElementById('hotZones').textContent = heatmap.clusters.length;
+        document.getElementById('dispatched').textContent = incidents.filter(i => i.responder_id).length;
+
+        // Type distribution
+        const typeCount = {};
+        incidents.forEach(i => typeCount[i.type] = (typeCount[i.type] || 0) + 1);
+        typeChart.data.labels = Object.keys(typeCount);
+        typeChart.data.datasets[0].data = Object.values(typeCount);
+        typeChart.update();
+
+        // Hourly
+        const hourly = Array(24).fill(0);
+        incidents.forEach(i => {
+          const h = new Date(i.created_at).getHours();
+          hourly[h]++;
+        });
+        hourlyChart.data.datasets[0].data = hourly;
+        hourlyChart.update();
+
+        // Heatmap
+        layer.clearLayers();
+        heatmap.clusters.forEach(c => {
+          L.circle([c.center[0], c.center[1]], {
+            radius: Math.max(c.radius_km || 1, 1) * 1000,
+            color: '#dc2626',
+            weight: 4,
+            fillOpacity: 0.4
+          }).addTo(layer)
+          .bindPopup(`<b>THREAT CLUSTER</b><br>${c.count} incidents<br>Radius: ${c.radius_km?.toFixed(1)||'?'} km`);
+        });
+
+        // Individual markers
+        incidents.forEach(inc => {
+          if (!inc.lat) return;
+          const color = inc.responder_id ? '#22c55e' : '#ef4444';
+          L.marker([inc.lat, inc.lon], {
+            icon: L.divIcon({
+              html: `<div style="background:${color};width:32px;height:32px;border-radius:50%;border:5px solid white;box-shadow:0 0 30px ${color};"></div>`,
+              iconSize: [32,32]
+            })
+          }).addTo(layer)
+          .bindPopup(`<b>${(inc.type||'Unknown').toUpperCase()}</b><br>${inc.description||'No description'}<br>Threat: ${inc.threat_score||'—'}`);
+        });
+
+      } catch (e) { console.error(e); }
+    }
+
+    // Run every 5 seconds
+    updateAnalytics();
+    setInterval(updateAnalytics, 5000);
+  </script>
+</body>
+</html>

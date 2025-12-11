@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>SCDF • Admin Intelligence Center</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet-routing-machine@latest/dist/leaflet-routing-machine.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine@latest/dist/leaflet-routing-machine.css" />
+  <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;900&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', sans-serif; background: #0a0e17; color: white; }
+    .card { background: rgba(15,23,42,0.9); backdrop-filter: blur(12px); border-radius: 20px; border: 1px solid rgba(220,38,38,0.3); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 12px; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.1); }
+    th { background: rgba(220,38,38,0.2); font-weight: 700; }
+    tr:hover { background: rgba(220,38,38,0.1); }
+    .badge { @apply px-3 py-1 rounded-full text-xs font-bold; }
+    .badge-fire { @apply bg-red-600; }
+    .badge-accident { @apply bg-orange-600; }
+    .badge-crime { @apply bg-purple-600; }
+    .badge-medical { @apply bg-blue-600; }
+  </style>
+</head>
+<body class="min-h-screen bg-gradient-to-br from-black via-gray-900 to-red-950">
+
+  <div class="p-4 md:p-8 max-w-7xl mx-auto">
+    <h1 class="text-4xl md:text-5xl font-black text-center text-red-500 mb-8">
+      SCDF • ADMIN INTELLIGENCE & DISPATCH CENTER
+    </h1>
+
+    <!-- Map -->
+    <div id="map" class="h-96 md:h-screen/2 rounded-3xl overflow-hidden shadow-2xl border-4 border-red-800 mb-8"></div>
+
+    <!-- Live Stats -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-6 mb-8">
+      <div class="card p-6 text-center">
+        <div class="text-4xl font-black" id="total">0</div>
+        <div class="text-gray-400">Total Incidents</div>
+      </div>
+      <div class="card p-6 text-center">
+        <div class="text-4xl font-black text-yellow-400" id="hotzones">0</div>
+        <div class="text-gray-400">Hot Zones</div>
+      </div>
+      <div class="card p-6 text-center">
+        <div class="text-4xl font-black text-green-400" id="dispatched">0</div>
+        <div class="text-gray-400">Units Dispatched</div>
+      </div>
+      <div class="card p-6 text-center">
+        <div class="text-4xl font-black text-blue-400" id="response">—</div>
+        <div class="text-gray-400">Avg Response</div>
+      </div>
+    </div>
+
+    <!-- Crime Intelligence Tables -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+      <!-- Top Crime Zones -->
+      <div class="card p-8">
+        <h2 class="text-2xl font-bold text-red-400 mb-6 text-center">TOP CRIME ZONES (Last 30 Days)</h2>
+        <div class="overflow-x-auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Zone</th>
+                <th>Robberies</th>
+                <th>Assaults</th>
+                <th>Total</th>
+              </tr>
+            </thead>
+            <tbody id="crimeZones"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Peak Crime Hours -->
+      <div class="card p-8">
+        <h2 class="text-2xl font-bold text-red-400 mb-6 text-center">PEAK CRIME HOURS</h2>
+        <canvas id="crimeHoursChart"></canvas>
+      </div>
+    </div>
+
+    <!-- Incident List with Dispatch -->
+    <div class="mt-12">
+      <h2 class="text-3xl font-black text-red-500 mb-6 text-center">LIVE INCIDENT FEED</h2>
+      <div id="incidentsList" class="space-y-4"></div>
+    </div>
+  </div>
+
+  <script>
+    const map = L.map('map').setView([1.3521, 103.8198], 11);
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png').addTo(map);
+    let layer = L.layerGroup().addTo(map);
+    let routingControl;
+
+    let crimeHoursChart;
+
+    // Initialize crime hours chart
+    const ctx = document.getElementById('crimeHoursChart').getContext('2d');
+    crimeHoursChart = new Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: Array.from({length: 24}, (_, i) => `${i}:00`),
+        datasets: [{
+          label: 'Crime Incidents',
+          data: Array(24).fill(0),
+          backgroundColor: '#dc2626',
+          borderRadius: 8
+        }]
+      },
+      options: { responsive: true, plugins: { legend: { display: false } } }
+    });
+
+    async function loadData() {
+      try {
+        const [heatmapRes, incidentsRes] = await Promise.all([
+          axios.get('http://127.0.0.1:8000/api/v1/analytics/heatmap'),
+          axios.get('http://127.0.0.1:8000/api/v1/incidents')
+        ]);
+
+        const heatmap = heatmapRes.data;
+        const incidents = incidentsRes.data.items;
+
+        // Update stats
+        document.getElementById('total').textContent = incidents.length;
+        document.getElementById('hotzones').textContent = heatmap.clusters.length;
+        document.getElementById('dispatched').textContent = incidents.filter(i => i.responder_id).length;
+
+        // Crime zones table (simulated — replace with real data later)
+        const zones = {
+          "Orchard Road": { robbery: 12, assault: 8, total: 20 },
+          "Geylang": { robbery: 18, assault: 15, total: 33 },
+          "Chinatown": { robbery: 9, assault: 11, total: 20 },
+          "Little India": { robbery: 14, assault: 19, total: 33 },
+          "Jurong East": { robbery: 7, assault: 6, total: 13 }
+        };
+
+        const tbody = document.getElementById('crimeZones');
+        tbody.innerHTML = '';
+        Object.entries(zones).sort((a,b) => b[1].total - a[1].total).forEach(([zone, data]) => {
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td class="font-bold">${zone}</td>
+            <td><span class="badge badge-fire">${data.robbery}</span></td>
+            <td><span class="badge badge-crime">${data.assault}</span></td>
+            <td class="font-black text-xl">${data.total}</td>
+          `;
+          tbody.appendChild(tr);
+        });
+
+        // Crime hours
+        const hourly = Array(24).fill(0);
+        incidents.filter(i => i.type === 'crime').forEach(i => {
+          const h = new Date(i.created_at).getHours();
+          hourly[h]++;
+        });
+        crimeHoursChart.data.datasets[0].data = hourly;
+        crimeHoursChart.update();
+
+        // Incident list
+        const list = document.getElementById('incidentsList');
+        list.innerHTML = '';
+        incidents.slice(0, 10).forEach(inc => {
+          const card = document.createElement('div');
+          card.className = 'card p-6 flex items-center justify-between';
+          card.innerHTML = `
+            <div>
+              <div class="flex items-center gap-3">
+                <span class="badge ${inc.type === 'fire' ? 'badge-fire' : inc.type === 'crime' ? 'badge-crime' : 'badge-medical'}">
+                  ${inc.type.toUpperCase()}
+                </span>
+                <span class="text-sm text-gray-400">${new Date(inc.created_at).toLocaleString()}</span>
+              </div>
+              <div class="font-bold text-lg mt-2">${inc.description || 'No description'}</div>
+              <div class="text-sm text-gray-400 mt-1">Location: ${inc.lat?.toFixed(4)}, ${inc.lon?.toFixed(4)}</div>
+            </div>
+            <button onclick="dispatch('${inc.id}', ${inc.lat}, ${inc.lon})" 
+              class="px-6 py-3 bg-red-600 hover:bg-red-700 rounded-xl font-bold">
+              DISPATCH NOW
+            </button>
+          `;
+          list.appendChild(card);
+        });
+
+        // Map updates...
+        layer.clearLayers();
+        heatmap.clusters.forEach(c => {
+          L.circle([c.center[0], c.center[1]], {
+            radius: (c.radius_km || 1) * 1000,
+            color: '#dc2626',
+            fillOpacity: 0.3
+          }).addTo(layer);
+        });
+
+      } catch (e) { console.error(e); }
+    }
+
+    function dispatch(id, lat, lon) {
+      // Same dispatch logic as before
+      alert(`Dispatching to incident ${id} at ${lat}, ${lon}...`);
+    }
+
+    loadData();
+    setInterval(loadData, 5000);
+  </script>
+</body>
+</html>
